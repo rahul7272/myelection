@@ -8,12 +8,16 @@ const campaignSchema = new mongoose.Schema({
   },
   platform: {
     type: String,
-    enum: ['facebook', 'instagram'],
+    enum: ['facebook', 'instagram', 'whatsapp'],
     default: 'facebook'
   },
   type: {
     type: String,
-    enum: ['post', 'story', 'group', 'comment', 'bulk', 'invite', 'insta-story', 'insta-message', 'insta-share', 'insta-comment', 'insta-like', 'insta-group-msg'],
+    enum: [
+      'post', 'story', 'group', 'comment', 'bulk', 'invite',
+      'insta-story', 'insta-message', 'insta-share', 'insta-comment', 'insta-like', 'insta-group-msg',
+      'whatsapp-message', 'whatsapp-bulk', 'whatsapp-status'
+    ],
     required: true
   },
   campaignName: {
@@ -30,7 +34,7 @@ const campaignSchema = new mongoose.Schema({
     type: String // for comments: positive, negative, neutral
   },
   messageText: {
-    type: String // for bulk sender
+    type: String // for bulk sender and whatsapp
   },
   fbPageUrl: {
     type: String // for invite on page
@@ -40,7 +44,7 @@ const campaignSchema = new mongoose.Schema({
   },
   status: {
     type: String,
-    enum: ['pending', 'running', 'complete', 'active', 'expired'],
+    enum: ['pending', 'running', 'complete', 'active', 'expired', 'rejected', 'approved'],
     default: 'pending'
   },
   completionFile: {
