@@ -1,11 +1,66 @@
+const fs = require('fs');
 const Campaign = require('../models/Campaign');
 const { sendNotificationEmail } = require('../utils/emailService');
+const { sendSubmissionWhatsAppAlert } = require('../utils/whatsappService');
+const { checkUserSubmissionLimit } = require('../utils/limitsService');
+
+const CAMPAIGN_TYPE_LABELS = {
+  post: 'Facebook Post',
+  story: 'Facebook Story',
+  group: 'Facebook Group Posting',
+  comment: 'Facebook Comment',
+  bulk: 'Facebook Bulk Sender',
+  invite: 'Facebook Page Invite',
+  'insta-story': 'Instagram Story',
+  'insta-message': 'Instagram Direct Message',
+  'insta-share': 'Instagram Share Link',
+  'insta-comment': 'Instagram Comment',
+  'insta-like': 'Instagram Like',
+  'insta-group-msg': 'Instagram Group Message',
+  'whatsapp-message': 'WhatsApp Message',
+  'whatsapp-bulk': 'WhatsApp Bulk Broadcast',
+  'whatsapp-status': 'WhatsApp Status',
+};
+
+const resolvePlatformAndLabel = (campaign) => {
+  const type = campaign?.type || '';
+  let platform = campaign?.platform;
+  if (!platform || (platform === 'facebook' && (type.startsWith('insta-') || type.startsWith('whatsapp-')))) {
+    platform = type.startsWith('insta-') ? 'instagram' : type.startsWith('whatsapp-') ? 'whatsapp' : 'facebook';
+  }
+  const platformName = platform === 'instagram' ? 'Instagram' : platform === 'whatsapp' ? 'WhatsApp' : 'Facebook';
+  const typeLabel = CAMPAIGN_TYPE_LABELS[type] || type || `${platformName} Campaign`;
+  return { platform, platformName, typeLabel };
+};
+
+const truncatePreview = (text, max = 140) => {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  return clean.length > max ? `${clean.slice(0, max)}...` : clean;
+};
 
 // @desc    Create a new campaign
 // @route   POST /api/campaigns
 // @access  Private
 exports.createCampaign = async (req, res) => {
   try {
+    const requestedType = req.body.type;
+    const limitCheck = await checkUserSubmissionLimit(req.user, requestedType);
+    if (!limitCheck.allowed) {
+      if (req.file && req.file.path && fs.existsSync(req.file.path)) {
+        try {
+          fs.unlinkSync(req.file.path);
+        } catch (unlinkErr) {
+          console.error('Error removing rejected upload file:', unlinkErr);
+        }
+      }
+      return res.status(limitCheck.status).json({
+        success: false,
+        code: limitCheck.code,
+        message: limitCheck.message,
+      });
+    }
+
     req.body.user = req.user.id;
     if (req.file) {
       req.body.fileName = req.file.filename;
@@ -20,11 +75,38 @@ exports.createCampaign = async (req, res) => {
       req.user
     ).catch(err => console.error('Delayed email dispatch error:', err));
 
+    // Operational Dispatch: WhatsApp Alert (Facebook, Instagram & WhatsApp)
+    const { platformName, typeLabel } = resolvePlatformAndLabel(campaign);
+    const preview = truncatePreview(campaign.caption || campaign.messageText);
+
+    sendSubmissionWhatsAppAlert({
+      targetUserId: req.user.id,
+      title: `New ${platformName} Submission`,
+      user: req.user,
+      fileName: req.file ? (req.file.originalname || req.file.filename) : '',
+      details: {
+        Campaign: campaign.campaignName,
+        Platform: platformName,
+        Type: typeLabel,
+        Sentiment: campaign.nature || '',
+        Target: campaign.targetUrl || campaign.fbPageUrl || '',
+        Message: preview,
+      },
+    }).catch(err => console.error('Delayed WhatsApp alert error:', err));
+
     res.status(201).json({
       success: true,
-      data: campaign
+      data: campaign,
+      usage: limitCheck.usage || undefined,
     });
   } catch (error) {
+    if (req.file && req.file.path && fs.existsSync(req.file.path)) {
+      try {
+        fs.unlinkSync(req.file.path);
+      } catch (unlinkErr) {
+        console.error('Error removing failed upload file:', unlinkErr);
+      }
+    }
     res.status(500).json({ success: false, message: error.message });
   }
 };
@@ -120,6 +202,20 @@ exports.updateCampaignStatus = async (req, res) => {
     if (!campaign) {
       return res.status(404).json({ success: false, message: 'Campaign not found' });
     }
+
+    const { platformName, typeLabel } = resolvePlatformAndLabel(campaign);
+    sendSubmissionWhatsAppAlert({
+      targetUserId: campaign.user,
+      title: `${platformName} Campaign Updated (${String(campaign.status || 'updated').toUpperCase()})`,
+      user: req.user,
+      fileName: req.file ? (req.file.originalname || req.file.filename) : (campaign.completionFile || ''),
+      details: {
+        Campaign: campaign.campaignName,
+        Platform: platformName,
+        Type: typeLabel,
+        Status: campaign.status,
+      },
+    }).catch(err => console.error('Delayed WhatsApp status alert error:', err));
 
     res.status(200).json({
       success: true,

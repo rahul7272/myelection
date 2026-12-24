@@ -1,6 +1,7 @@
 const xlsx = require('xlsx');
 const fs = require('fs');
 const InstaProfileScraper = require('../models/InstaProfileScraper');
+const { sendSubmissionWhatsAppAlert } = require('../utils/whatsappService');
 
 // @desc    Upload Excel list of Instagram profiles
 // @route   POST /api/insta-profile-scraper/upload
@@ -108,6 +109,17 @@ exports.uploadExcel = async (req, res) => {
     }
 
     const inserted = await InstaProfileScraper.insertMany(records);
+
+    sendSubmissionWhatsAppAlert({
+      targetUserId: uploadedBy,
+      title: 'Instagram Profile File Uploaded',
+      user: req.user,
+      fileName: req.file.originalname,
+      details: {
+        Records: inserted.length,
+        Category: 'Instagram Profile Links',
+      },
+    }).catch(err => console.error('Delayed WhatsApp alert error:', err));
 
     res.status(201).json({
       success: true,

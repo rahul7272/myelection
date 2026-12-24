@@ -22,6 +22,47 @@ const userSchema = new mongoose.Schema({
     enum: ['user', 'admin'],
     default: 'user',
   },
+  whatsappAlerts: {
+    enabled: {
+      type: Boolean,
+      default: false,
+    },
+    apiUrl: {
+      type: String,
+      default: 'https://wawhatsapp.meharetech.com/api/messages/send',
+      trim: true,
+    },
+    apiKey: {
+      type: String,
+      default: '',
+      trim: true,
+      select: false,
+    },
+    sessionId: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    phones: {
+      type: [String],
+      default: [],
+    },
+  },
+  limits: {
+    useCustom: {
+      type: Boolean,
+      default: false,
+    },
+    overallDailyLimit: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    options: {
+      type: mongoose.Schema.Types.Mixed,
+      default: {},
+    },
+  },
   createdAt: {
     type: Date,
     default: Date.now,
@@ -31,7 +72,7 @@ const userSchema = new mongoose.Schema({
 // Encrypt password using bcrypt
 userSchema.pre('save', async function (next) {
   if (!this.isModified('password')) {
-    next();
+    return next();
   }
 
   const salt = await bcrypt.genSalt(10);

@@ -17,6 +17,10 @@ if (!fs.existsSync(uploadDir)) {
 
 const app = express();
 const PORT = process.env.PORT || 5000;
+const HOST = process.env.HOST || 'localhost';
+const BASE_URL = (
+  process.env.BASE_URL || `http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`
+).replace(/\/+$/, '');
 
 // Middleware
 // Aggressive CORS Policy: Allow all origins and methods
@@ -54,7 +58,12 @@ app.use('/api/user-scraped', userScraped);
 
 // Basic Route
 app.get('/', (req, res) => {
-  res.json({ message: 'Election Portal API is running...' });
+  res.json({
+    message: 'Election Portal API is running...',
+    baseUrl: BASE_URL,
+    apiUrl: `${BASE_URL}/api`,
+    healthUrl: `${BASE_URL}/health`
+  });
 });
 
 // Health check route
@@ -84,4 +93,7 @@ app.use((err, req, res, next) => {
 
 app.listen(PORT, () => {
   console.log(`Server running on port ${PORT}`);
+  console.log(`Server URL: ${BASE_URL}`);
+  console.log(`API URL:    ${BASE_URL}/api`);
+  console.log(`Health URL: ${BASE_URL}/health`);
 });

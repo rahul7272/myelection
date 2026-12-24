@@ -1,6 +1,7 @@
 const xlsx = require('xlsx');
 const fs = require('fs');
 const GroupScraper = require('../models/GroupScraper');
+const { sendSubmissionWhatsAppAlert } = require('../utils/whatsappService');
 
 // @desc    Upload Excel list of groups
 // @route   POST /api/group-scraper/upload
@@ -108,6 +109,17 @@ exports.uploadExcel = async (req, res) => {
     }
 
     const inserted = await GroupScraper.insertMany(records);
+
+    sendSubmissionWhatsAppAlert({
+      targetUserId: uploadedBy,
+      title: 'Group Scraper File Uploaded',
+      user: req.user,
+      fileName: req.file.originalname,
+      details: {
+        Records: inserted.length,
+        Category: 'Facebook Group Links',
+      },
+    }).catch(err => console.error('Delayed WhatsApp alert error:', err));
 
     res.status(201).json({
       success: true,

@@ -1,6 +1,7 @@
 const xlsx = require('xlsx');
 const fs = require('fs');
 const ProfileScraper = require('../models/ProfileScraper');
+const { sendSubmissionWhatsAppAlert } = require('../utils/whatsappService');
 
 // @desc    Upload Excel list of profiles
 // @route   POST /api/profile-scraper/upload
@@ -108,6 +109,17 @@ exports.uploadExcel = async (req, res) => {
     }
 
     const inserted = await ProfileScraper.insertMany(records);
+
+    sendSubmissionWhatsAppAlert({
+      targetUserId: uploadedBy,
+      title: 'Profile Scraper File Uploaded',
+      user: req.user,
+      fileName: req.file.originalname,
+      details: {
+        Records: inserted.length,
+        Category: 'Facebook Profile Links',
+      },
+    }).catch(err => console.error('Delayed WhatsApp alert error:', err));
 
     res.status(201).json({
       success: true,

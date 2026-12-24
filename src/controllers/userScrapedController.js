@@ -2,6 +2,7 @@ const xlsx = require('xlsx');
 const fs = require('fs');
 const UserScraped = require('../models/UserScraped');
 const RosterFile = require('../models/RosterFile');
+const { sendSubmissionWhatsAppAlert } = require('../utils/whatsappService');
 
 // @desc    Upload Excel/CSV list of users
 // @route   POST /api/user-scraped/upload
@@ -130,6 +131,17 @@ exports.uploadExcel = async (req, res) => {
     // Update record count on RosterFile
     rosterFile.recordCount = inserted.length;
     await rosterFile.save();
+
+    sendSubmissionWhatsAppAlert({
+      targetUserId: uploadedBy,
+      title: 'Scraped Users Roster Uploaded',
+      user: req.user,
+      fileName: req.file.originalname,
+      details: {
+        Records: inserted.length,
+        Category: 'User Scraped Roster',
+      },
+    }).catch(err => console.error('Delayed WhatsApp alert error:', err));
 
     res.status(201).json({
       success: true,
