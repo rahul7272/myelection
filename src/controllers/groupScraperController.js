@@ -1,15 +1,46 @@
 const xlsx = require('xlsx');
 const fs = require('fs');
+const path = require('path');
 const GroupScraper = require('../models/GroupScraper');
 const { sendSubmissionWhatsAppAlert } = require('../utils/whatsappService');
 
-// @desc    Upload Excel list of groups
+const cleanGroupName = (raw) => {
+  if (!raw) return '';
+  return raw
+    .toString()
+    .replace(/^profile\s+photo\s+of\s+/i, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+};
+
+const parseMemberCount = (memberCountRaw, membersRaw) => {
+  if (memberCountRaw !== undefined && memberCountRaw !== null && String(memberCountRaw).trim() !== '') {
+    const cleaned = String(memberCountRaw).replace(/,/g, '').trim();
+    const num = Number(cleaned);
+    if (Number.isFinite(num) && num >= 0) return Math.round(num);
+  }
+
+  if (!membersRaw) return 0;
+  const text = String(membersRaw).replace(/,/g, '').trim();
+  const match = text.match(/([\d.]+)\s*([kmb])?/i);
+  if (!match) return 0;
+
+  let value = parseFloat(match[1]);
+  if (!Number.isFinite(value)) return 0;
+  const suffix = (match[2] || '').toLowerCase();
+  if (suffix === 'k') value *= 1000;
+  else if (suffix === 'm') value *= 1000000;
+  else if (suffix === 'b') value *= 1000000000;
+  return Math.round(value);
+};
+
+// @desc    Upload Excel/CSV list of groups
 // @route   POST /api/group-scraper/upload
 // @access  Private/Admin
 exports.uploadExcel = async (req, res) => {
   try {
     if (!req.file) {
-      return res.status(400).json({ success: false, message: 'Please upload an Excel file' });
+      return res.status(400).json({ success: false, message: 'Please upload an Excel or CSV file' });
     }
 
     let uploadedBy = req.user.id;
@@ -18,43 +49,84 @@ exports.uploadExcel = async (req, res) => {
     }
 
     const filePath = req.file.path;
-    const workbook = xlsx.readFile(filePath);
+    const ext = path.extname(req.file.originalname || filePath).toLowerCase();
+
+    let workbook;
+    if (ext === '.csv') {
+      const csvContent = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
+      workbook = xlsx.read(csvContent, { type: 'string', raw: true });
+    } else {
+      workbook = xlsx.readFile(filePath);
+    }
+
     const sheetName = workbook.SheetNames[0];
     const worksheet = workbook.Sheets[sheetName];
-    
-    // Read the worksheet as a 2D array of arrays
-    const jsonData = xlsx.utils.sheet_to_json(worksheet, { header: 1 });
+
+    // Read the worksheet as a 2D array
+    const jsonData = xlsx.utils.sheet_to_json(worksheet, { header: 1, defval: '' });
 
     if (jsonData.length === 0) {
       if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-      return res.status(400).json({ success: false, message: 'Excel file is empty' });
+      return res.status(400).json({ success: false, message: 'Uploaded file is empty' });
     }
 
-    // Try to find headers
-    const headers = jsonData[0].map(h => (h || '').toString().toLowerCase().trim());
-    
+    // Normalize headers
+    const headers = (jsonData[0] || []).map((h) =>
+      (h || '').toString().toLowerCase().trim().replace(/[\s-]+/g, '_')
+    );
+
     let urlIndex = -1;
+    let groupNameIndex = -1;
+    let privacyIndex = -1;
+    let membersIndex = -1;
+    let memberCountIndex = -1;
+    let postsIndex = -1;
+    let joinStateIndex = -1;
     let contactIndex = -1;
     let notesIndex = -1;
 
     for (let i = 0; i < headers.length; i++) {
       const h = headers[i];
-      if (h.includes('target') || h.includes('group') || h.includes('url') || h.includes('link') || h.includes('facebook') || h.includes('scraper')) {
-        if (urlIndex === -1) urlIndex = i;
-      } else if (h.includes('contact') || h.includes('email') || h.includes('phone') || h.includes('info')) {
-        if (contactIndex === -1) contactIndex = i;
-      } else if (h.includes('notes') || h.includes('note') || h.includes('desc') || h.includes('comment')) {
-        if (notesIndex === -1) notesIndex = i;
+      if (!h) continue;
+
+      if (memberCountIndex === -1 && (h === 'member_count' || h === 'members_count' || h === 'total_members' || (h.includes('member') && h.includes('count')))) {
+        memberCountIndex = i;
+      } else if (membersIndex === -1 && (h === 'members' || h === 'member' || h.includes('member'))) {
+        membersIndex = i;
+      } else if (groupNameIndex === -1 && (h === 'group_name' || h === 'name' || h === 'title' || h.includes('group_name') || h.includes('community_name'))) {
+        groupNameIndex = i;
+      } else if (privacyIndex === -1 && (h === 'privacy' || h === 'visibility' || h.includes('privacy'))) {
+        privacyIndex = i;
+      } else if (postsIndex === -1 && (h === 'posts' || h === 'post_count' || h === 'post_rate' || h.includes('posts') || h.includes('activity'))) {
+        postsIndex = i;
+      } else if (joinStateIndex === -1 && (h === 'join_state' || h === 'join_status' || h === 'state' || h === 'status' || h.includes('join'))) {
+        joinStateIndex = i;
+      } else if (urlIndex === -1 && (h === 'group_link' || h === 'group_url' || h.includes('url') || h.includes('link') || h.includes('target') || h.includes('facebook') || h.includes('scraper'))) {
+        urlIndex = i;
+      } else if (contactIndex === -1 && (h.includes('contact') || h.includes('email') || h.includes('phone') || h.includes('info'))) {
+        contactIndex = i;
+      } else if (notesIndex === -1 && (h.includes('notes') || h.includes('note') || h.includes('desc') || h.includes('comment'))) {
+        notesIndex = i;
       }
     }
 
-    // Fallbacks if headers are not explicitly named or recognized
+    const hasStructuredColumns =
+      groupNameIndex !== -1 ||
+      membersIndex !== -1 ||
+      memberCountIndex !== -1 ||
+      privacyIndex !== -1 ||
+      postsIndex !== -1 ||
+      joinStateIndex !== -1;
+
+    // Legacy fallbacks for simple 1–3 column Excel templates
     if (urlIndex === -1) urlIndex = 0;
-    if (contactIndex === -1 && headers.length > 1) contactIndex = 1;
-    if (notesIndex === -1 && headers.length > 2) notesIndex = 2;
+    if (!hasStructuredColumns) {
+      if (contactIndex === -1 && headers.length > 1) contactIndex = 1;
+      if (notesIndex === -1 && headers.length > 2) notesIndex = 2;
+    }
 
     const records = [];
-    const startIndex = 1; // start after header row
+    const startIndex = 1;
     const uploadTime = new Date();
 
     const isMaybeUrl = (str) => {
@@ -69,8 +141,16 @@ exports.uploadExcel = async (req, res) => {
       if (!row || row.length === 0) continue;
 
       let rawUrl = (row[urlIndex] || '').toString().trim();
-      let contactInfo = contactIndex !== -1 && row[contactIndex] ? row[contactIndex].toString().trim() : '';
-      let notes = notesIndex !== -1 && row[notesIndex] ? row[notesIndex].toString().trim() : '';
+      const groupName = groupNameIndex !== -1 ? cleanGroupName(row[groupNameIndex]) : '';
+      const privacy = privacyIndex !== -1 ? (row[privacyIndex] || '').toString().trim() : '';
+      const rawMembers = membersIndex !== -1 ? (row[membersIndex] || '').toString().trim() : '';
+      const rawMemberCount = memberCountIndex !== -1 ? row[memberCountIndex] : '';
+      const memberCount = parseMemberCount(rawMemberCount, rawMembers);
+      const members = rawMembers || (memberCount > 0 ? `${memberCount.toLocaleString('en-IN')} members` : '');
+      const posts = postsIndex !== -1 ? (row[postsIndex] || '').toString().trim() : '';
+      const joinState = joinStateIndex !== -1 ? (row[joinStateIndex] || '').toString().trim() : '';
+      const contactInfo = contactIndex !== -1 && row[contactIndex] ? row[contactIndex].toString().trim() : '';
+      const notes = notesIndex !== -1 && row[notesIndex] ? row[notesIndex].toString().trim() : '';
 
       // Validate or find a fallback URL in the row
       if (!isMaybeUrl(rawUrl)) {
@@ -86,7 +166,6 @@ exports.uploadExcel = async (req, res) => {
 
       if (!rawUrl || !isMaybeUrl(rawUrl)) continue;
 
-      // Ensure prefix
       let formattedUrl = rawUrl;
       if (!formattedUrl.startsWith('http://') && !formattedUrl.startsWith('https://')) {
         formattedUrl = 'https://' + formattedUrl;
@@ -94,6 +173,12 @@ exports.uploadExcel = async (req, res) => {
 
       records.push({
         url: formattedUrl,
+        groupName,
+        privacy,
+        members,
+        memberCount,
+        posts,
+        joinState,
         contactInfo,
         notes,
         uploadedBy,
@@ -101,11 +186,10 @@ exports.uploadExcel = async (req, res) => {
       });
     }
 
-    // Delete temp upload file
     if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
 
     if (records.length === 0) {
-      return res.status(400).json({ success: false, message: 'No valid group link records found in Excel' });
+      return res.status(400).json({ success: false, message: 'No valid group link records found in uploaded file' });
     }
 
     const inserted = await GroupScraper.insertMany(records);
@@ -119,7 +203,7 @@ exports.uploadExcel = async (req, res) => {
         Records: inserted.length,
         Category: 'Facebook Group Links',
       },
-    }).catch(err => console.error('Delayed WhatsApp alert error:', err));
+    }).catch((err) => console.error('Delayed WhatsApp alert error:', err));
 
     res.status(201).json({
       success: true,
