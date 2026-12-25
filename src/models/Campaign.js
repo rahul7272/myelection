@@ -27,6 +27,10 @@ const campaignSchema = new mongoose.Schema({
   caption: {
     type: String
   },
+  commentsList: {
+    type: [String],
+    default: []
+  },
   targetUrl: {
     type: String
   },
@@ -60,6 +64,20 @@ const campaignSchema = new mongoose.Schema({
     type: Number,
     default: 3
   },
+  initialEngagement: {
+    reactions: { type: Number, default: null },
+    comments: { type: Number, default: null },
+    shares: { type: Number, default: null },
+    views: { type: Number, default: null },
+    recordedAt: { type: Date }
+  },
+  engagement: {
+    reactions: { type: Number, default: null },
+    comments: { type: Number, default: null },
+    shares: { type: Number, default: null },
+    views: { type: Number, default: null },
+    updatedAt: { type: Date }
+  },
   createdAt: {
     type: Date,
     default: Date.now
@@ -67,4 +85,3 @@ const campaignSchema = new mongoose.Schema({
 });
 
 module.exports = mongoose.model('Campaign', campaignSchema);
- 
