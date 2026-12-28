@@ -9,7 +9,8 @@ const {
   deleteCampaign,
   fetchPostEngagement,
   updateCampaignEngagement,
-  refreshCampaignEngagement
+  refreshCampaignEngagement,
+  updateCampaignDetailsAdmin
 } = require('../controllers/campaignController');
 const { protect, authorize } = require('../middleware/auth');
 
@@ -44,5 +45,6 @@ router.get('/user/stats', protect, getUserStats);
 router.get('/admin/all', protect, authorize('admin'), getAllCampaignsAdmin);
 router.get('/admin/stats', protect, authorize('admin'), getAdminStats);
 router.put('/:id/status', protect, authorize('admin'), upload.single('file'), updateCampaignStatus);
+router.put('/:id', protect, authorize('admin'), updateCampaignDetailsAdmin);
 
 module.exports = router;

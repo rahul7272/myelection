@@ -839,6 +839,80 @@ exports.updateCampaignEngagement = async (req, res) => {
   }
 };
 
+// @desc    Edit campaign details (name, URL, caption/message, comments, sentiment) as Admin
+// @route   PUT /api/campaigns/:id
+// @access  Private/Admin
+exports.updateCampaignDetailsAdmin = async (req, res) => {
+  try {
+    const campaign = await Campaign.findById(req.params.id);
+    if (!campaign) {
+      return res.status(404).json({ success: false, message: 'Campaign not found' });
+    }
+
+    if (req.body.campaignName !== undefined) {
+      const name = String(req.body.campaignName).trim();
+      if (!name) {
+        return res.status(400).json({ success: false, message: 'Campaign name cannot be empty.' });
+      }
+      campaign.campaignName = name;
+    }
+
+    if (req.body.targetUrl !== undefined) {
+      const raw = String(req.body.targetUrl).trim();
+      if (!raw) {
+        campaign.targetUrl = '';
+      } else {
+        const clean = urlHelpers.stripTrackingParams(raw);
+        if (!clean) {
+          return res.status(400).json({ success: false, message: 'Please enter a valid http(s) URL.' });
+        }
+        campaign.targetUrl = clean;
+      }
+    }
+
+    if (req.body.fbPageUrl !== undefined) {
+      const raw = String(req.body.fbPageUrl).trim();
+      if (!raw) {
+        campaign.fbPageUrl = '';
+      } else {
+        const clean = urlHelpers.stripTrackingParams(raw);
+        if (!clean) {
+          return res.status(400).json({ success: false, message: 'Please enter a valid http(s) Facebook Page URL.' });
+        }
+        campaign.fbPageUrl = clean;
+      }
+    }
+
+    if (req.body.caption !== undefined) {
+      campaign.caption = String(req.body.caption).trim();
+    }
+
+    if (req.body.messageText !== undefined) {
+      campaign.messageText = String(req.body.messageText).trim();
+    }
+
+    if (req.body.nature !== undefined) {
+      campaign.nature = String(req.body.nature).trim();
+    }
+
+    if (req.body.commentsList !== undefined) {
+      campaign.commentsList = normalizeCommentsList(req.body.commentsList);
+    }
+
+    await campaign.save();
+
+    const populated = await Campaign.findById(campaign._id).populate('user', 'name email');
+
+    res.status(200).json({
+      success: true,
+      message: 'Campaign details updated.',
+      data: populated,
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
 exports._engagementTestHelpers = {
   parseCountOrNull,
   normalizeEngagement,
