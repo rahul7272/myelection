@@ -793,6 +793,103 @@ exports.uploadCandidatePagesFile = async (req, res) => {
 // @desc    Best-effort public metadata fetch from a Page URL (SSRF-safe)
 // @route   POST /api/candidate-pages/fetch-metadata
 // @access  Private/Admin
+const META_FIELD_KEYS = ['pageName', 'followers', 'following', 'category', 'email', 'followersUrl', 'description'];
+
+const delayMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const mergePageMetadata = (prev, next) => {
+  const merged = { ...prev };
+  Object.keys(next || {}).forEach((k) => {
+    const val = next[k];
+    if (val !== undefined && val !== null && String(val).trim() !== '') {
+      if (!merged[k] || String(merged[k]).trim() === '' || k === 'followers' || k === 'followerCount') {
+        merged[k] = val;
+      }
+    }
+  });
+  return merged;
+};
+
+const fetchSinglePageHtml = async (rawUrl) => {
+  let currentUrl = await assertSafePublicUrl(rawUrl);
+  let response = null;
+
+  for (let hop = 0; hop <= 4; hop++) {
+    response = await axios.get(currentUrl, {
+      timeout: 12000,
+      maxRedirects: 0,
+      maxContentLength: 10 * 1024 * 1024,
+      validateStatus: (s) => s >= 200 && s < 400,
+      responseType: 'text',
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; ElectionPortalMetadataBot/1.0)',
+        Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9',
+      },
+    });
+    if (response.status >= 300 && response.status < 400 && response.headers?.location) {
+      if (hop === 4) {
+        throw new Error('Too many redirects while fetching URL.');
+      }
+      const nextResolved = new URL(response.headers.location, currentUrl).toString();
+      currentUrl = await assertSafePublicUrl(nextResolved);
+      continue;
+    }
+    break;
+  }
+
+  return { html: typeof response?.data === 'string' ? response.data : '', finalUrl: currentUrl };
+};
+
+const fetchPageMetadataWithRetry = async (rawUrl, { maxAttempts = 2, retryDelayMs = 600, requireFollowers = false, fetcher = fetchSinglePageHtml } = {}) => {
+  let targetUrl = rawUrl;
+  let mergedData = {};
+  let isLoginWall = false;
+  let lastError = null;
+  let attempts = 0;
+
+  for (let i = 1; i <= maxAttempts; i++) {
+    attempts = i;
+    try {
+      const { html, finalUrl } = await fetcher(targetUrl);
+      if (finalUrl) targetUrl = finalUrl;
+      const parsed = parseMetadataFromHtml(html, finalUrl || targetUrl);
+      mergedData = mergePageMetadata(mergedData, parsed.data);
+      isLoginWall = Boolean(parsed.isLoginWall);
+      lastError = null;
+
+      const detectedKeys = META_FIELD_KEYS.filter((k) => Boolean(mergedData[k]));
+      const hasFollowers = Boolean(mergedData.followers && parseFollowerCount(mergedData.followerCount, mergedData.followers) > 0);
+
+      if (requireFollowers ? hasFollowers : (detectedKeys.length >= 5 && hasFollowers)) {
+        break;
+      }
+    } catch (err) {
+      if (/not allowed|restricted|valid http/i.test(err.message || '')) {
+        throw err;
+      }
+      lastError = err;
+    }
+
+    if (i < maxAttempts && retryDelayMs > 0) {
+      await delayMs(retryDelayMs);
+    }
+  }
+
+  const detectedKeys = META_FIELD_KEYS.filter((k) => Boolean(mergedData[k]));
+  return {
+    attempts,
+    finalUrl: targetUrl,
+    data: mergedData,
+    detectedKeys,
+    isLoginWall: detectedKeys.length === 0 && isLoginWall,
+    lastError,
+  };
+};
+
+// @desc    Best-effort public metadata fetch from a Page URL (SSRF-safe, auto-retries 2 times)
+// @route   POST /api/candidate-pages/fetch-metadata
+// @access  Private/Admin
 exports.fetchPageMetadata = async (req, res) => {
   try {
     const rawUrl = String(req.body.url || '').trim();
@@ -800,49 +897,33 @@ exports.fetchPageMetadata = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Please provide a URL to fetch.' });
     }
 
-    let currentUrl = await assertSafePublicUrl(rawUrl);
-    let response = null;
+    const { attempts, data, detectedKeys, isLoginWall, lastError } = await fetchPageMetadataWithRetry(rawUrl, {
+      maxAttempts: 2,
+      retryDelayMs: 600,
+    });
+    const attemptTag = attempts > 1 ? ` (checked ${attempts} times)` : '';
 
-    // Follow up to 3 redirects manually while re-validating each target for SSRF safety
-    for (let hop = 0; hop <= 3; hop++) {
-      response = await axios.get(currentUrl, {
-        timeout: 8000,
-        maxRedirects: 0,
-        maxContentLength: 2 * 1024 * 1024,
-        validateStatus: (s) => s >= 200 && s < 400,
-        responseType: 'text',
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (compatible; ElectionPortalMetadataBot/1.0)',
-          Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
-          'Accept-Language': 'en-US,en;q=0.9',
-        },
+    if (detectedKeys.length === 0 && lastError) {
+      return res.status(200).json({
+        success: true,
+        partial: true,
+        blocked: true,
+        attempts,
+        foundCount: 0,
+        data: { pageUrl: stripTrackingParams(rawUrl) },
+        message: `Could not auto-fetch public details (${lastError.message})${attemptTag}. Use "Paste Page HTML / Text" below for instant auto-fill.`,
       });
-
-      if (response.status >= 300 && response.status < 400 && response.headers?.location) {
-        if (hop === 3) {
-          throw new Error('Too many redirects while fetching URL.');
-        }
-        const nextResolved = new URL(response.headers.location, currentUrl).toString();
-        currentUrl = await assertSafePublicUrl(nextResolved);
-        continue;
-      }
-      break;
     }
-
-    const html = typeof response?.data === 'string' ? response.data : '';
-    const { data, isLoginWall } = parseMetadataFromHtml(html, currentUrl);
-
-    const detectedKeys = ['pageName', 'followers', 'following', 'category', 'email', 'followersUrl', 'description']
-      .filter((k) => Boolean(data[k]));
 
     if (isLoginWall || detectedKeys.length === 0) {
       return res.status(200).json({
         success: true,
         partial: true,
         blocked: true,
+        attempts,
         foundCount: detectedKeys.length,
         data,
-        message: 'Facebook/site did not expose public page details (login wall or restricted preview). Use "Paste Page HTML / Text" below for instant full auto-fill.',
+        message: `Facebook/site did not expose public page details (login wall or restricted preview)${attemptTag}. Use "Paste Page HTML / Text" below for instant full auto-fill.`,
       });
     }
 
@@ -851,11 +932,12 @@ exports.fetchPageMetadata = async (req, res) => {
       success: true,
       partial,
       blocked: false,
+      attempts,
       foundCount: detectedKeys.length,
       data,
       message: partial
-        ? `Fetched ${detectedKeys.length} public field(s). For missing fields (like email/category/followers), use "Paste Page HTML / Text".`
-        : `Auto-fetched ${detectedKeys.length} fields successfully. Review before saving.`,
+        ? `Fetched ${detectedKeys.length} public field(s)${attemptTag}. For missing fields (like email/category/followers), use "Paste Page HTML / Text".`
+        : `Auto-fetched ${detectedKeys.length} fields successfully${attemptTag}. Review before saving.`,
     });
   } catch (error) {
     const status = /not allowed|restricted|valid http/i.test(error.message || '') ? 400 : 200;
@@ -873,7 +955,7 @@ exports.fetchPageMetadata = async (req, res) => {
   }
 };
 
-// @desc    Re-fetch live follower count for a CandidatePage (keeps initialFollowerCount intact)
+// @desc    Re-fetch live follower count for a CandidatePage (keeps initialFollowerCount intact, auto-retries 2 times)
 // @route   POST /api/candidate-pages/:id/refresh-followers
 // @access  Private/Admin
 exports.refreshCandidatePageFollowers = async (req, res) => {
@@ -886,41 +968,21 @@ exports.refreshCandidatePageFollowers = async (req, res) => {
       return res.status(400).json({ success: false, message: 'No page URL saved for this page.' });
     }
 
-    let currentUrl = await assertSafePublicUrl(page.pageUrl);
-    let response = null;
-
-    for (let hop = 0; hop <= 4; hop++) {
-      response = await axios.get(currentUrl, {
-        timeout: 10000,
-        maxRedirects: 0,
-        maxContentLength: 10 * 1024 * 1024,
-        validateStatus: (s) => s >= 200 && s < 400,
-        responseType: 'text',
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (compatible; ElectionPortalMetadataBot/1.0)',
-          Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
-          'Accept-Language': 'en-US,en;q=0.9',
-        },
-      });
-      if (response.status >= 300 && response.status < 400 && response.headers?.location) {
-        if (hop === 4) throw new Error('Too many redirects while fetching URL.');
-        const nextResolved = new URL(response.headers.location, currentUrl).toString();
-        currentUrl = await assertSafePublicUrl(nextResolved);
-        continue;
-      }
-      break;
-    }
-
-    const html = typeof response?.data === 'string' ? response.data : '';
-    const { data, isLoginWall } = parseMetadataFromHtml(html, currentUrl);
+    const { attempts, data, isLoginWall } = await fetchPageMetadataWithRetry(page.pageUrl, {
+      maxAttempts: 2,
+      retryDelayMs: 600,
+      requireFollowers: true,
+    });
+    const attemptTag = attempts > 1 ? ` (checked ${attempts} times)` : '';
     const parsedCount = data?.followers ? parseFollowerCount(data.followerCount, data.followers) : 0;
 
     if (isLoginWall || !data?.followers || parsedCount <= 0) {
       return res.status(200).json({
         success: true,
         blocked: true,
+        attempts,
         data: page,
-        message: 'Could not auto-fetch updated follower count. Edit manually.',
+        message: `Could not auto-fetch updated follower count${attemptTag}. Edit manually.`,
       });
     }
 
@@ -942,9 +1004,10 @@ exports.refreshCandidatePageFollowers = async (req, res) => {
     res.status(200).json({
       success: true,
       blocked: false,
+      attempts,
       data: populated,
       growth: Number(populated.followerCount) - initVal,
-      message: `Updated followers to ${parsedCount.toLocaleString('en-IN')} (Initial preserved: ${initVal.toLocaleString('en-IN')}).`,
+      message: `Updated followers to ${parsedCount.toLocaleString('en-IN')}${attemptTag} (Initial preserved: ${initVal.toLocaleString('en-IN')}).`,
     });
   } catch (error) {
     if (/not allowed|restricted|valid http/i.test(error.message || '')) {
@@ -962,5 +1025,6 @@ exports._testHelpers = {
   isPrivateOrReservedIp,
   assertSafePublicUrl,
   parseMetadataFromHtml,
+  fetchPageMetadataWithRetry,
   stripTrackingParams,
 };

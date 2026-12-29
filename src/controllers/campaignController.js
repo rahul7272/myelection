@@ -72,7 +72,7 @@ const normalizeCommentsList = (raw) => {
 
 const extractCountAfterRoleServer = (html, roleName) => {
   const re = new RegExp(
-    `data-ad-rendering-role=["']${roleName}["'][\\s\\S]{0,900}?<span[^>]*>\\s*([\\d.,]+\\s*[kmb]?)\\s*<\\/span>`,
+    `data-ad-rendering-role=["']${roleName}["'][\\s\\S]{0,2500}?<span[^>]*>\\s*([\\d.,]+\\s*[kmb]?)\\s*<\\/span>`,
     'i'
   );
   const m = html.match(re);
@@ -80,6 +80,23 @@ const extractCountAfterRoleServer = (html, roleName) => {
   const chunk = m[0].slice(20);
   if (/data-ad-rendering-role=["'](?:like|comment|share)_button["']/i.test(chunk)) return null;
   return parseCountOrNull(m[1]);
+};
+
+const matchFirstPositiveOrZeroServer = (html, regexList) => {
+  let zeroSeen = false;
+  for (const re of regexList) {
+    const flags = re.flags.includes('g') ? re.flags : `${re.flags}g`;
+    const globalRe = new RegExp(re.source, flags);
+    let m;
+    while ((m = globalRe.exec(html)) !== null) {
+      const parsed = parseCountOrNull(m[1]);
+      if (parsed !== null) {
+        if (parsed > 0) return parsed;
+        zeroSeen = true;
+      }
+    }
+  }
+  return zeroSeen ? 0 : null;
 };
 
 const extractReactionBreakdownSumServer = (html) => {
@@ -99,7 +116,7 @@ const extractReactionBreakdownSumServer = (html) => {
 
 const extractCountAfterAriaServer = (html, ariaPattern) => {
   const re = new RegExp(
-    `aria-label=["']${ariaPattern}[^"']*["'][\\s\\S]{0,2200}?<span[^>]*>\\s*([\\d.,]+\\s*[kmb]?)\\s*<\\/span>`,
+    `aria-label=["']${ariaPattern}[^"']*["'][\\s\\S]{0,2800}?<span[^>]*>\\s*([\\d.,]+\\s*[kmb]?)\\s*<\\/span>`,
     'i'
   );
   const m = html.match(re);
@@ -136,29 +153,57 @@ const extractEngagementFromHtml = (html) => {
     if (vwAria) result.views = parseCountOrNull(vwAria[1]);
   }
 
-  // 2. Embedded Facebook <script> JSON keys
+  // 1b. OpenGraph meta tags (e.g. "28 reactions · 91 shares | ...")
+  const ogMetaBlob = (html.match(/<meta[^>]+(?:property|name)=["']og:(?:title|description)["'][^>]*>/gi) || []).join(' ');
+  if (ogMetaBlob) {
+    if (result.reactions === null) {
+      const m = ogMetaBlob.match(/([\d.,]+\s*[kmb]?)\s*(?:reactions?|likes?)\b/i);
+      if (m) result.reactions = parseCountOrNull(m[1]);
+    }
+    if (result.comments === null) {
+      const m = ogMetaBlob.match(/([\d.,]+\s*[kmb]?)\s*comments?\b/i);
+      if (m) result.comments = parseCountOrNull(m[1]);
+    }
+    if (result.shares === null) {
+      const m = ogMetaBlob.match(/([\d.,]+\s*[kmb]?)\s*shares?\b/i);
+      if (m) result.shares = parseCountOrNull(m[1]);
+    }
+    if (result.views === null) {
+      const m = ogMetaBlob.match(/([\d.,]+\s*[kmb]?)\s*(?:views?|plays?)\b/i);
+      if (m) result.views = parseCountOrNull(m[1]);
+    }
+  }
+
+  // 2. Embedded Facebook <script> JSON keys (raw & escaped quotes)
   if (result.reactions === null) {
-    const m =
-      html.match(/"reaction_count"\s*:\s*\{\s*"count"\s*:\s*(\d+)/i) ||
-      html.match(/"likers"\s*:\s*\{\s*"count"\s*:\s*(\d+)/i);
-    if (m) result.reactions = parseCountOrNull(m[1]);
+    result.reactions = matchFirstPositiveOrZeroServer(html, [
+      /\\?"reaction_count\\?"\s*:\s*\{\s*\\?"count\\?"\s*:\s*(\d+)/i,
+      /\\?"likers\\?"\s*:\s*\{\s*\\?"count\\?"\s*:\s*(\d+)/i,
+    ]);
   }
   if (result.comments === null) {
-    const m =
-      html.match(/"comment_count"\s*:\s*\{\s*"total_count"\s*:\s*(\d+)/i) ||
-      html.match(/"total_comment_count"\s*:\s*(\d+)/i) ||
-      html.match(/"comment_count"\s*:\s*\{\s*"count"\s*:\s*(\d+)/i);
-    if (m) result.comments = parseCountOrNull(m[1]);
+    result.comments = matchFirstPositiveOrZeroServer(html, [
+      /\\?"comment_count\\?"\s*:\s*\{\s*\\?"total_count\\?"\s*:\s*(\d+)/i,
+      /\\?"total_comment_count\\?"\s*:\s*(\d+)/i,
+      /\\?"comment_count\\?"\s*:\s*\{\s*\\?"count\\?"\s*:\s*(\d+)/i,
+    ]);
   }
   if (result.shares === null) {
-    const m = html.match(/"share_count"\s*:\s*\{\s*"count"\s*:\s*(\d+)/i);
-    if (m) result.shares = parseCountOrNull(m[1]);
+    result.shares = matchFirstPositiveOrZeroServer(html, [
+      /\\?"share_count_reduced\\?"\s*:\s*\\?"([\d.,]+\s*[kmb]?)\\?"/i,
+      /\\?"share_count_reduced\\?"\s*:\s*(\d+)/i,
+      /\\?"share_count\\?"\s*:\s*\{\s*\\?"count\\?"\s*:\s*(\d+)/i,
+      /\\?"total_share_count\\?"\s*:\s*(\d+)/i,
+      /\\?"reshares\\?"\s*:\s*\{\s*\\?"count\\?"\s*:\s*(\d+)/i,
+      /\\?"shares_count\\?"\s*:\s*(\d+)/i,
+      /\\?"i18n_share_count\\?"\s*:\s*\\?"([\d.,]+\s*[kmb]?)\\?"/i,
+    ]);
   }
   if (result.views === null) {
-    const m =
-      html.match(/"video_view_count"\s*:\s*(\d+)/i) ||
-      html.match(/"play_count"\s*:\s*(\d+)/i);
-    if (m) result.views = parseCountOrNull(m[1]);
+    result.views = matchFirstPositiveOrZeroServer(html, [
+      /\\?"video_view_count\\?"\s*:\s*(\d+)/i,
+      /\\?"play_count\\?"\s*:\s*(\d+)/i,
+    ]);
   }
 
   // 3. Sibling span fallback right after Like/Remove Like/React/Comment/Share button
@@ -263,7 +308,7 @@ exports.createCampaign = async (req, res) => {
       req.body.fileName = req.file.filename;
     }
     if (req.body.targetUrl) {
-      req.body.targetUrl = urlHelpers.stripTrackingParams(req.body.targetUrl);
+      req.body.targetUrl = shortenFbUrl(req.body.targetUrl);
     }
     const parsedEngagement = normalizeEngagement(req.body.engagement);
     if (parsedEngagement) {
@@ -617,7 +662,220 @@ const fetchHtmlWithRedirects = async (rawUrl) => {
   return { html: '', finalUrl: lastValidUrl, truncated: false, redirectedToAuth: false };
 };
 
-// @desc    Best-effort public fetch of post engagement counts (SSRF-safe)
+const extractFbVideoId = (rawUrl) => {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return null;
+  let u;
+  try {
+    u = new URL(/^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`);
+  } catch {
+    return null;
+  }
+  const host = u.hostname.toLowerCase();
+  if (!host.includes('facebook.com') && !host.includes('fb.com')) {
+    return null;
+  }
+  const path = u.pathname;
+  const vParam = u.searchParams.get('v');
+  if (vParam && /^\d{6,}$/.test(vParam) && /\/(?:watch|video\.php)/i.test(path)) {
+    return vParam;
+  }
+  const reelMatch = path.match(/\/reels?\/(\d{6,})/i);
+  if (reelMatch) return reelMatch[1];
+
+  const videosMatch = path.match(/\/videos\/(?:[^/]+\/)*(\d{6,})/i);
+  if (videosMatch) return videosMatch[1];
+
+  if (vParam && /^\d{6,}$/.test(vParam)) return vParam;
+  return null;
+};
+
+const getFbVideoFormats = (rawUrl) => {
+  const videoId = extractFbVideoId(rawUrl);
+  if (!videoId) return null;
+  return {
+    videoId,
+    reelUrl: `https://www.facebook.com/reel/${videoId}`,
+    watchUrl: `https://www.facebook.com/watch/?v=${videoId}`,
+  };
+};
+
+const shortenFbUrl = (rawUrl) => {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return '';
+  const formats = getFbVideoFormats(trimmed);
+  if (formats) return formats.reelUrl;
+  const stripped = urlHelpers.stripTrackingParams(trimmed);
+  if (!stripped) return trimmed;
+  try {
+    const u = new URL(stripped);
+    const host = u.hostname.toLowerCase();
+    if (host.includes('facebook.com') || host.includes('fb.com')) {
+      u.searchParams.delete('rdid');
+      u.searchParams.delete('share_url');
+      u.hash = '';
+      return u.toString();
+    }
+    return stripped;
+  } catch {
+    return stripped;
+  }
+};
+
+const delayMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const pickBestMetric = (prevVal, nextVal) => {
+  if (nextVal === null || nextVal === undefined) return prevVal;
+  if (prevVal === null || prevVal === undefined) return nextVal;
+  return Math.max(prevVal, nextVal);
+};
+
+const mergeEngagementData = (prev, next) => ({
+  reactions: pickBestMetric(prev.reactions, next.reactions),
+  comments: pickBestMetric(prev.comments, next.comments),
+  shares: pickBestMetric(prev.shares, next.shares),
+  views: pickBestMetric(prev.views, next.views),
+});
+
+const mergePreviewData = (prev, next) => ({
+  title: next.title || prev.title || '',
+  description: next.description || prev.description || '',
+  image: next.image || prev.image || '',
+  siteName: next.siteName || prev.siteName || '',
+});
+
+const fetchEngagementWithRetry = async (rawUrl, { maxAttempts = 2, retryDelayMs = 600, fetcher = fetchHtmlWithRedirects } = {}) => {
+  let targetUrl = rawUrl;
+  let lastValidUrl = rawUrl;
+  let videoFormats = getFbVideoFormats(rawUrl);
+  let mergedData = { reactions: null, comments: null, shares: null, views: null };
+  let mergedPreview = { title: '', description: '', image: '', siteName: '' };
+  let formatsChecked = new Set();
+  let isLoginWall = false;
+  let redirectedToAuth = false;
+  let lastError = null;
+  let attempts = 0;
+
+  const fetchOneCandidate = async (candidateUrl, label) => {
+    const result = await fetcher(candidateUrl);
+    const cleanUrl = urlHelpers.stripTrackingParams(result.finalUrl || candidateUrl);
+    if (cleanUrl) {
+      if (!result.redirectedToAuth && !isAuthOrErrorFbUrl(cleanUrl)) {
+        lastValidUrl = cleanUrl;
+      }
+      if (!videoFormats) {
+        const discovered = getFbVideoFormats(cleanUrl);
+        if (discovered) videoFormats = discovered;
+      }
+    }
+
+    const extracted = extractEngagementFromHtml(result.html);
+    const preview = extractPreviewFromHtml(result.html, lastValidUrl);
+
+    mergedData = mergeEngagementData(mergedData, extracted.data);
+    mergedPreview = mergePreviewData(mergedPreview, preview);
+    if (label) formatsChecked.add(label);
+    return {
+      redirectedToAuth: Boolean(result.redirectedToAuth),
+      isLoginWall: Boolean(extracted.isLoginWall),
+    };
+  };
+
+  for (let i = 1; i <= maxAttempts; i++) {
+    attempts = i;
+    const seenThisPass = new Set();
+    let passRedirectedToAuth = false;
+    let passLoginWall = false;
+    let passSucceeded = false;
+
+    const queue = videoFormats
+      ? [
+          { url: videoFormats.reelUrl, label: 'reel' },
+          { url: videoFormats.watchUrl, label: 'watch' },
+        ]
+      : [{ url: targetUrl, label: 'original' }];
+
+    for (let qIdx = 0; qIdx < queue.length; qIdx++) {
+      const item = queue[qIdx];
+      const normKey = item.url.replace(/\/+$/, '').toLowerCase();
+      if (seenThisPass.has(normKey)) continue;
+      seenThisPass.add(normKey);
+
+      try {
+        const state = await fetchOneCandidate(item.url, item.label);
+        passSucceeded = true;
+        passRedirectedToAuth = state.redirectedToAuth;
+        passLoginWall = state.isLoginWall;
+        lastError = null;
+
+        // If original URL (e.g. fb.watch or /share/r/) resolved to a video ID, also scrape BOTH Reel & Watch views
+        if (item.label === 'original' && videoFormats) {
+          queue.push({ url: videoFormats.reelUrl, label: 'reel' });
+          queue.push({ url: videoFormats.watchUrl, label: 'watch' });
+        }
+      } catch (err) {
+        if (/not allowed|restricted|valid http/i.test(err.message || '')) {
+          throw err;
+        }
+        lastError = err;
+        if (err.resolvedUrl) {
+          const cleanResolved = urlHelpers.stripTrackingParams(err.resolvedUrl);
+          if (cleanResolved && !isAuthOrErrorFbUrl(cleanResolved)) {
+            lastValidUrl = cleanResolved;
+            targetUrl = cleanResolved;
+            if (!videoFormats) {
+              const discovered = getFbVideoFormats(cleanResolved);
+              if (discovered) {
+                videoFormats = discovered;
+                queue.push({ url: videoFormats.reelUrl, label: 'reel' });
+                queue.push({ url: videoFormats.watchUrl, label: 'watch' });
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (passSucceeded) {
+      redirectedToAuth = passRedirectedToAuth;
+      isLoginWall = passLoginWall;
+    }
+
+    const foundCount = Object.values(mergedData).filter((v) => v !== null).length;
+    const hasPreview = Boolean(mergedPreview.title || mergedPreview.image || mergedPreview.description);
+
+    // Exit early once all 4 metrics + preview are gathered
+    if (foundCount === 4 && hasPreview && !redirectedToAuth) {
+      break;
+    }
+
+    if (i < maxAttempts && retryDelayMs > 0) {
+      await delayMs(retryDelayMs);
+    }
+  }
+
+  const foundCount = Object.values(mergedData).filter((v) => v !== null).length;
+  const hasPreview = Boolean(mergedPreview.title || mergedPreview.image || mergedPreview.description);
+
+  return {
+    attempts,
+    finalUrl: videoFormats ? videoFormats.reelUrl : lastValidUrl,
+    originalResolvedUrl: lastValidUrl,
+    videoId: videoFormats?.videoId || null,
+    reelUrl: videoFormats?.reelUrl || null,
+    watchUrl: videoFormats?.watchUrl || null,
+    formatsChecked: Array.from(formatsChecked),
+    data: mergedData,
+    preview: mergedPreview,
+    foundCount,
+    hasPreview,
+    isLoginWall: foundCount === 0 && isLoginWall,
+    redirectedToAuth: foundCount === 0 && redirectedToAuth,
+    lastError,
+  };
+};
+
+// @desc    Best-effort public fetch of post engagement counts (SSRF-safe, scrapes Reel + Watch views & retries 2 times)
 // @route   POST /api/campaigns/fetch-engagement
 // @access  Private
 exports.fetchPostEngagement = async (req, res) => {
@@ -627,35 +885,76 @@ exports.fetchPostEngagement = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Please enter a post URL first.' });
     }
 
-    const { html, finalUrl, redirectedToAuth } = await fetchHtmlWithRedirects(rawUrl);
-    const cleanUrl = urlHelpers.stripTrackingParams(finalUrl);
-    const { data, isLoginWall } = extractEngagementFromHtml(html);
-    const preview = extractPreviewFromHtml(html, cleanUrl);
-    const foundCount = Object.values(data).filter((v) => v !== null).length;
-    const hasPreview = Boolean(preview.title || preview.image || preview.description);
+    const fetched = await fetchEngagementWithRetry(rawUrl, { maxAttempts: 2, retryDelayMs: 600 });
+    const cleanUrl = urlHelpers.stripTrackingParams(fetched.finalUrl || rawUrl);
+    const {
+      data,
+      preview,
+      foundCount,
+      hasPreview,
+      isLoginWall,
+      redirectedToAuth,
+      attempts,
+      lastError,
+      videoId,
+      reelUrl,
+      watchUrl,
+      formatsChecked,
+    } = fetched;
+    const formatNote = formatsChecked.includes('reel') && formatsChecked.includes('watch')
+      ? ' [Reel + Watch]'
+      : '';
+    const attemptTag = attempts > 1 ? ` (checked ${attempts} times)` : '';
+
+    if (foundCount === 0 && !hasPreview && lastError) {
+      return res.status(200).json({
+        success: true,
+        blocked: true,
+        attempts,
+        foundCount: 0,
+        url: cleanUrl,
+        videoId,
+        reelUrl,
+        watchUrl,
+        formatsChecked,
+        data,
+        preview,
+        message: `Could not auto-fetch counts (${lastError.message})${attemptTag}. Paste the post HTML or JSON below for instant fill.`,
+      });
+    }
 
     if (redirectedToAuth || isLoginWall || (foundCount === 0 && !hasPreview)) {
       return res.status(200).json({
         success: true,
         blocked: true,
+        attempts,
         foundCount: 0,
         url: cleanUrl,
+        videoId,
+        reelUrl,
+        watchUrl,
+        formatsChecked,
         data,
         preview,
-        message: 'Facebook did not expose public engagement counts (login wall). Paste the post engagement HTML or JSON below for instant fill.',
+        message: `Facebook did not expose public engagement counts (login wall)${attemptTag}. Paste the post engagement HTML or JSON below for instant fill.`,
       });
     }
 
     res.status(200).json({
       success: true,
       blocked: foundCount === 0,
+      attempts,
       foundCount,
       url: cleanUrl,
+      videoId,
+      reelUrl,
+      watchUrl,
+      formatsChecked,
       data,
       preview,
       message: foundCount > 0
-        ? `Fetched ${foundCount}/4 engagement metric(s). Review before saving.`
-        : 'Preview loaded. Engagement counts were hidden—paste HTML or JSON below to fill counts.',
+        ? `Fetched ${foundCount}/4 engagement metric(s)${formatNote}${attemptTag}. Review before saving.`
+        : `Preview loaded${formatNote}${attemptTag}. Engagement counts were hidden—paste HTML or JSON below to fill counts.`,
     });
   } catch (error) {
     if (/not allowed|restricted|valid http/i.test(error.message || '')) {
@@ -708,18 +1007,26 @@ exports.refreshCampaignEngagement = async (req, res) => {
       return res.status(400).json({ success: false, message: 'No post URL saved on this campaign.' });
     }
 
-    const { html, finalUrl, redirectedToAuth } = await fetchHtmlWithRedirects(rawUrl);
-    const { data, isLoginWall } = extractEngagementFromHtml(html);
-    const foundCount = Object.values(data).filter((v) => v !== null).length;
+    const fetched = await fetchEngagementWithRetry(rawUrl, { maxAttempts: 2, retryDelayMs: 600 });
+    const { data, finalUrl, foundCount, isLoginWall, redirectedToAuth, attempts, videoId, reelUrl, watchUrl, formatsChecked } = fetched;
+    const formatNote = formatsChecked.includes('reel') && formatsChecked.includes('watch')
+      ? ' [Reel + Watch]'
+      : '';
+    const attemptTag = attempts > 1 ? ` (checked ${attempts} times)` : '';
 
     if (redirectedToAuth || isLoginWall || foundCount === 0) {
       return res.status(200).json({
         success: true,
         blocked: true,
+        attempts,
+        videoId,
+        reelUrl,
+        watchUrl,
+        formatsChecked,
         foundCount: 0,
         data: campaign,
         delta: computeEngagementDelta(campaign.initialEngagement, campaign.engagement),
-        message: 'Could not auto-fetch updated counts from Facebook. You can update them manually.',
+        message: `Could not auto-fetch updated counts from Facebook${attemptTag}. You can update them manually.`,
       });
     }
 
@@ -744,7 +1051,7 @@ exports.refreshCampaignEngagement = async (req, res) => {
     };
 
     if (!campaign.targetUrl) {
-      campaign.targetUrl = urlHelpers.stripTrackingParams(finalUrl);
+      campaign.targetUrl = shortenFbUrl(finalUrl);
     }
 
     await campaign.save();
@@ -752,10 +1059,15 @@ exports.refreshCampaignEngagement = async (req, res) => {
     res.status(200).json({
       success: true,
       blocked: false,
+      attempts,
+      videoId,
+      reelUrl,
+      watchUrl,
+      formatsChecked,
       foundCount,
       data: campaign,
       delta: computeEngagementDelta(campaign.initialEngagement, campaign.engagement),
-      message: `Updated ${foundCount}/4 live count(s). Initial baseline preserved.`,
+      message: `Updated ${foundCount}/4 live count(s)${formatNote}${attemptTag}. Initial baseline preserved.`,
     });
   } catch (error) {
     if (/not allowed|restricted|valid http/i.test(error.message || '')) {
@@ -784,30 +1096,36 @@ exports.updateCampaignEngagement = async (req, res) => {
     }
 
     const now = new Date();
-    const engagement = {
-      reactions: parseCountOrNull(req.body.reactions),
-      comments: parseCountOrNull(req.body.comments),
-      shares: parseCountOrNull(req.body.shares),
-      views: parseCountOrNull(req.body.views),
-      updatedAt: now,
-    };
-
+    const saveBoth = req.body.saveBoth === true;
     const initialOnly = req.body.initialOnly === true;
 
-    if (initialOnly) {
+    if (saveBoth) {
+      const initSrc = req.body.initial && typeof req.body.initial === 'object' ? req.body.initial : {};
+      const afterSrc = req.body.engagement && typeof req.body.engagement === 'object' ? req.body.engagement : req.body;
       campaign.initialEngagement = {
-        reactions: engagement.reactions,
-        comments: engagement.comments,
-        shares: engagement.shares,
-        views: engagement.views,
+        reactions: parseCountOrNull(initSrc.reactions),
+        comments: parseCountOrNull(initSrc.comments),
+        shares: parseCountOrNull(initSrc.shares),
+        views: parseCountOrNull(initSrc.views),
         recordedAt: now,
       };
-      if (!hasAnyMetric(campaign.engagement)) {
-        campaign.engagement = engagement;
-      }
+      campaign.engagement = {
+        reactions: parseCountOrNull(afterSrc.reactions),
+        comments: parseCountOrNull(afterSrc.comments),
+        shares: parseCountOrNull(afterSrc.shares),
+        views: parseCountOrNull(afterSrc.views),
+        updatedAt: now,
+      };
     } else {
-      // Preserve initial snapshot unless missing or caller explicitly passes updateInitial: true
-      if (req.body.updateInitial === true || !hasAnyMetric(campaign.initialEngagement)) {
+      const engagement = {
+        reactions: parseCountOrNull(req.body.reactions),
+        comments: parseCountOrNull(req.body.comments),
+        shares: parseCountOrNull(req.body.shares),
+        views: parseCountOrNull(req.body.views),
+        updatedAt: now,
+      };
+
+      if (initialOnly) {
         campaign.initialEngagement = {
           reactions: engagement.reactions,
           comments: engagement.comments,
@@ -815,22 +1133,38 @@ exports.updateCampaignEngagement = async (req, res) => {
           views: engagement.views,
           recordedAt: now,
         };
+        if (!hasAnyMetric(campaign.engagement)) {
+          campaign.engagement = engagement;
+        }
+      } else {
+        // Preserve initial snapshot unless missing or caller explicitly passes updateInitial: true
+        if (req.body.updateInitial === true || !hasAnyMetric(campaign.initialEngagement)) {
+          campaign.initialEngagement = {
+            reactions: engagement.reactions,
+            comments: engagement.comments,
+            shares: engagement.shares,
+            views: engagement.views,
+            recordedAt: now,
+          };
+        }
+        campaign.engagement = engagement;
       }
-      campaign.engagement = engagement;
     }
 
     if (req.body.targetUrl !== undefined && String(req.body.targetUrl).trim() !== '') {
-      campaign.targetUrl = urlHelpers.stripTrackingParams(req.body.targetUrl);
+      campaign.targetUrl = shortenFbUrl(req.body.targetUrl);
     }
     await campaign.save();
 
     res.status(200).json({
       success: true,
-      message: initialOnly
-        ? 'Initial baseline updated (After stats unchanged).'
-        : req.body.updateInitial
-          ? 'Initial baseline & latest stats saved.'
-          : 'Updated stats saved (initial baseline preserved).',
+      message: saveBoth
+        ? 'Initial & After Update stats saved.'
+        : initialOnly
+          ? 'Initial baseline updated (After stats unchanged).'
+          : req.body.updateInitial
+            ? 'Initial baseline & latest stats saved.'
+            : 'Updated stats saved (initial baseline preserved).',
       data: campaign,
       delta: computeEngagementDelta(campaign.initialEngagement, campaign.engagement),
     });
@@ -862,8 +1196,8 @@ exports.updateCampaignDetailsAdmin = async (req, res) => {
       if (!raw) {
         campaign.targetUrl = '';
       } else {
-        const clean = urlHelpers.stripTrackingParams(raw);
-        if (!clean) {
+        const clean = shortenFbUrl(raw);
+        if (!clean || !/^https?:\/\//i.test(clean)) {
           return res.status(400).json({ success: false, message: 'Please enter a valid http(s) URL.' });
         }
         campaign.targetUrl = clean;
@@ -921,6 +1255,10 @@ exports._engagementTestHelpers = {
   extractPreviewFromHtml,
   extractCanonicalUrlFromHtml,
   readStreamUpTo,
+  extractFbVideoId,
+  getFbVideoFormats,
+  shortenFbUrl,
+  fetchEngagementWithRetry,
   computeEngagementDelta,
 };
 
