@@ -48,6 +48,7 @@ const profileScraper = require('./routes/profileScraper');
 const instaProfileScraper = require('./routes/instaProfileScraper');
 const userScraped = require('./routes/userScraped');
 const candidatePages = require('./routes/candidatePages');
+const opposition = require('./routes/opposition');
 
 // Mount routes
 app.use('/api/auth', auth);
@@ -57,6 +58,7 @@ app.use('/api/profile-scraper', profileScraper);
 app.use('/api/insta-profile-scraper', instaProfileScraper);
 app.use('/api/user-scraped', userScraped);
 app.use('/api/candidate-pages', candidatePages);
+app.use('/api/opposition', opposition);
 
 // Basic Route
 app.get('/', (req, res) => {
